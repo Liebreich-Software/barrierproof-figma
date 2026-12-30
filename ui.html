@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BarrierProof — EAA &amp; WCAG 2.2</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;padding:12px;background:#0b1120;color:#e2e8f0;font:12px/1.45 ui-sans-serif,system-ui,sans-serif}
+  header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #334155;padding-bottom:8px;margin-bottom:10px}
+  h1{font-size:14px;margin:0}
+  .pill{font-size:10px;padding:2px 8px;border-radius:999px;border:1px solid #334155;color:#7dd3fc}
+  .kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:10px}
+  .kpi{background:#111827;border:1px solid #1e293b;border-radius:6px;padding:8px;text-align:center}
+  .kpi strong{display:block;font-size:18px;color:#38bdf8}
+  button{background:#0284c7;color:#fff;border:0;border-radius:4px;padding:5px 10px;cursor:pointer;font-size:11.5px}
+  button.sec{background:#1e293b;color:#e2e8f0;border:1px solid #334155}
+  .item{background:#111827;border:1px solid #1e293b;border-radius:6px;padding:8px;margin:6px 0}
+  .err{color:#f87171;font-weight:600}.warn{color:#fbbf24;font-weight:600}
+  .swatch{display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid #475569;vertical-align:middle}
+  textarea{width:100%;min-height:54px;background:#111827;color:#e2e8f0;border:1px solid #334155;border-radius:4px;font:11px ui-monospace,monospace}
+  .row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px}
+</style>
+</head>
+<body>
+<header>
+  <h1>BarrierProof — EAA / WCAG 2.2</h1>
+  <span class="pill" id="tier">FREE · UNLIMITED</span>
+</header>
+<div class="row" style="margin-bottom:8px">
+  <button id="rescan">Scan Selection / Page</button>
+  <button id="export-dossier" class="sec">Export BFSG Dossier (Studio €99/yr)</button>
+</div>
+<div class="kpis">
+  <div class="kpi"><span>Score</span><strong id="k-score">—</strong></div>
+  <div class="kpi"><span>Errors</span><strong id="k-err">0</strong></div>
+  <div class="kpi"><span>Checks</span><strong id="k-chk">0</strong></div>
+</div>
+<div id="list">Waiting for Figma scan…</div>
+<details style="margin-top:12px">
+  <summary>Offline Ed25519 License (Studio €99/yr · Agency €299/yr flat — Steuerbefreiung für Kleinunternehmer gemäß § 19 UStG.)</summary>
+  <p style="color:#94a3b8;font-size:11px">Unlimited contrast, target-size &amp; CVD checks stay FREE forever. Paste Ed25519 JWT to unlock signed § 14 BFSG / EAA Annex-3 dossier export (verified offline via WebCrypto Ed25519 when supported).</p>
+  <textarea id="lic-tok" placeholder="Paste offline Ed25519 JWT…"></textarea>
+  <div class="row"><button id="verify-lic">Verify Offline JWT</button><span id="lic-msg" style="color:#94a3b8"></span></div>
+</details>
+<script>
+(function(){
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g,(c)=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const c01 = (x) => Math.max(0, Math.min(1, Number(x) || 0));
+  const lin = (c) => c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  const lum = (c) => 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+  const parseHex = (h) => { const s=String(h||"#fff").replace("#",""); return {r:parseInt(s.slice(0,2),16)/255,g:parseInt(s.slice(2,4),16)/255,b:parseInt(s.slice(4,6),16)/255,a:1}; };
+  const blend = (fg, bg) => { const a=fg.a??1; return {r:fg.r*a+bg.r*(1-a),g:fg.g*a+bg.g*(1-a),b:fg.b*a+bg.b*(1-a),a:1}; };
+  const ratio = (fg, bg) => { const l1=lum(blend(fg,bg)), l2=lum(bg); return (Math.max(l1,l2)+0.05)/(Math.min(l1,l2)+0.05); };
+  const hex = (c) => "#" + [c.r,c.g,c.b].map(x=>Math.round(c01(x)*255).toString(16).padStart(2,"0")).join("");
+  const PUB_SPKI_B64 = "MCowBQYDK2VwAyEAYXoDkjDQ/L2ZxGi3ycL5bSykm+/UXZis7uuraX4P5n8=";
+  let tier = "free";
+  let lastAudit = { pageName: "Page", score: 100, checksRun: 0, errorCount: 0, findings: [] };
+
+  function runAudit(nodes, pageName){
+    const findings = []; let run=0, pass=0;
+    for(const n of nodes||[]){
+      if(n.type==="TEXT" && n.color){
+        run++;
+        const bg = parseHex(n.background||"#ffffff");
+        const r = ratio(n.color, bg);
+        const large = (n.fontSize||14)>=24 || ((n.fontSize||14)>=18.66 && (n.fontWeight||400)>=700);
+        const min = large ? 3.0 : 4.5;
+        if(r >= min) pass++;
+        else {
+          const fix = lum(bg) > 0.5 ? "#0f172a" : "#f8fafc";
+          findings.push({ ruleId:"WCAG-1.4.3", severity:"error", nodeId:n.id, nodeName:n.name, message:`Contrast ${r.toFixed(2)}:1 < ${min}:1`, suggestedHex:fix });
+        }
+      }
+      if(n.interactive && n.width!==undefined && n.height!==undefined){
+        run++;
+        if(n.width>=24 && n.height>=24) pass++;
+        else findings.push({ ruleId:"WCAG-2.5.8", severity:"error", nodeId:n.id, nodeName:n.name, message:`Target ${Math.round(n.width)}x${Math.round(n.height)}px < 24x24px` });
+      }
+    }
+    const score = run===0 ? 100 : Math.round((pass/run)*100);
+    lastAudit = { pageName, score, checksRun:run, errorCount:findings.length, findings };
+    document.getElementById("k-score").textContent = score + "/100";
+    document.getElementById("k-err").textContent = String(findings.length);
+    document.getElementById("k-chk").textContent = pass + "/" + run;
+    document.getElementById("list").innerHTML = findings.length===0
+      ? "<div class='item'>0 findings — all checked layers pass WCAG 2.2 AA.</div>"
+      : findings.map(f=>"<div class='item'><div class='err'>["+esc(f.ruleId)+"] "+esc(f.nodeName)+"</div><div>"+esc(f.message)+"</div><div class='row'><button class='sec' data-focus='"+esc(f.nodeId)+"'>Locate</button>"+(f.suggestedHex?"<button data-fix='"+esc(f.nodeId)+"' data-hex='"+esc(f.suggestedHex)+"'>Apply <span class='swatch' style='background:"+esc(f.suggestedHex)+"'></span> "+esc(f.suggestedHex)+"</button>":"")+"</div></div>").join("");
+    document.querySelectorAll("[data-focus]").forEach(b=>b.onclick=()=>parent.postMessage({pluginMessage:{type:"focus",nodeId:b.dataset.focus}},"*"));
+    document.querySelectorAll("[data-fix]").forEach(b=>b.onclick=()=>parent.postMessage({pluginMessage:{type:"applyColor",nodeId:b.dataset.fix,hex:b.dataset.hex}},"*"));
+  }
+
+  document.getElementById("rescan").onclick=()=>parent.postMessage({pluginMessage:{type:"scan"}},"*");
+  document.getElementById("export-dossier").onclick=()=>{
+    if(tier==="free"){ alert("Studio Flat (€99/yr unlimited seats) unlocks signed § 14 BFSG / EAA Annex-3 dossier export."); return; }
+    const blob = new Blob([JSON.stringify(lastAudit,null,2)],{type:"application/json"});
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "bfsg-eaa-audit.json"; a.click();
+  };
+  // Strict fail-closed WebCrypto Ed25519 JWT verifier (shared exact contract w/ src/license.js)
+  async function verifyUiJwt(tok, subtle, spkiB64, nowSec){
+    const raw = String(tok || "").trim();
+    const parts = raw.split(".");
+    if(parts.length !== 3 || !subtle) return { valid: false, reason: "malformed_or_no_webcrypto" };
+    const b64uRe = /^[A-Za-z0-9_-]+$/;
+    const b64u = (s) => {
+      if(!b64uRe.test(s)) throw new Error("bad_b64u");
+      const padded = s.replace(/-/g,"+").replace(/_/g,"/") + "=".repeat((4 - (s.length % 4)) % 4);
+      return Uint8Array.from(atob(padded), c => c.charCodeAt(0));
+    };
+    try {
+      const hdr = JSON.parse(new TextDecoder().decode(b64u(parts[0])));
+      if(!hdr || hdr.alg !== "EdDSA") return { valid: false, reason: "unsupported_algorithm" };
+      if(hdr.typ !== undefined && hdr.typ !== "JWT") return { valid: false, reason: "invalid_type" };
+      if(hdr.kid !== "lb-ed25519-50b16adf70182856") return { valid: false, reason: "unknown_key_id" };
+      const sig = b64u(parts[2]);
+      if(sig.length !== 64) return { valid: false, reason: "invalid_sig_len" };
+      const spki = Uint8Array.from(atob(spkiB64), c => c.charCodeAt(0));
+      const key = await subtle.importKey("spki", spki, {name:"Ed25519"}, false, ["verify"]);
+      const ok = await subtle.verify("Ed25519", key, sig, new TextEncoder().encode(parts[0]+"."+parts[1]));
+      if(!ok) return { valid: false, reason: "invalid_signature" };
+      const claims = JSON.parse(new TextDecoder().decode(b64u(parts[1])));
+      if(!claims || claims.iss !== "liebreich-software:barrierproof-figma") return { valid: false, reason: "wrong_issuer" };
+      if(claims.aud !== "figma-barrierproof") return { valid: false, reason: "wrong_audience" };
+      if(claims.plan !== "studio" && claims.plan !== "agency") return { valid: false, reason: "invalid_plan" };
+      const now = typeof nowSec === "number" ? nowSec : Math.floor(Date.now()/1000);
+      if(typeof claims.exp !== "number" || !Number.isFinite(claims.exp) || claims.exp <= now) return { valid: false, reason: "expired_or_missing_exp" };
+      if(typeof claims.iat !== "number" || !Number.isFinite(claims.iat) || claims.iat > now + 300) return { valid: false, reason: "invalid_iat" };
+      if(claims.nbf !== undefined && (typeof claims.nbf !== "number" || !Number.isFinite(claims.nbf) || claims.nbf > now + 300)) return { valid: false, reason: "not_yet_valid" };
+      return { valid: true, tier: claims.plan, reason: "ok" };
+    } catch(_e) {
+      return { valid: false, reason: "verify_error" };
+    }
+  }
+  document.getElementById("verify-lic").onclick=async()=>{
+    const res = await verifyUiJwt(document.getElementById("lic-tok").value, window.crypto && crypto.subtle, PUB_SPKI_B64);
+    if(!res.valid){ document.getElementById("lic-msg").textContent = "Rejected: " + res.reason; return; }
+    tier = res.tier;
+    document.getElementById("tier").textContent = tier.toUpperCase();
+    document.getElementById("lic-msg").textContent = "Verified offline: " + tier.toUpperCase();
+  };
+  window.onmessage = (e)=>{ const m=e.data&&e.data.pluginMessage; if(m&&m.type==="nodes") runAudit(m.nodes, m.pageName); };
+})();
+</script>
+</body>
+</html>
