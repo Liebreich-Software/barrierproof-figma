@@ -1,4 +1,4 @@
-# BarrierProof — Figma Community Submission Kit (`v1.0.0`)
+# BarrierProof — Figma Community Submission Kit (`v1.0.1`)
 
 **Monetization Path (Verified vs `help.figma.com`):** Figma paused approving new creators for built-in paid Community resources (`15%` fee), so BarrierProof lists **FREE on Figma Community** (`0 €`, zero waitlist!) with **unlimited core accessibility checks** and optional **flat-team offline Ed25519 JWT activation via Stripe** (`Steuerbefreiung für Kleinunternehmer gemäß § 19 UStG.`):
 - **Free Forever (`€0`):** Unlimited W3C WCAG 2.2 AA/AAA contrast (incl. alpha compositing), SC 2.5.8 `24×24px` target sizes, 4-mode CVD simulation, hue-preserving 1-click accessible hex fixes.

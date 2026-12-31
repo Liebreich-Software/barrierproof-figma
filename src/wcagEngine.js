@@ -67,11 +67,25 @@ function relativeLuminance(color) {
   return 0.2126 * srgbToLinear(c.r) + 0.7152 * srgbToLinear(c.g) + 0.0722 * srgbToLinear(c.b);
 }
 
-function contrastRatio(fgInput, bgInput) {
+function flattenBackground(bgInput, backdropInput) {
+  const backdrop = parseColor(backdropInput === undefined ? "#ffffff" : backdropInput);
+  const opaqueBackdrop = backdrop.a >= 1
+    ? { r: backdrop.r, g: backdrop.g, b: backdrop.b, a: 1 }
+    : alphaBlend(backdrop, { r: 1, g: 1, b: 1, a: 1 });
+  if (Array.isArray(bgInput)) {
+    return bgInput.reduce((acc, layer) => alphaBlend(layer, acc), opaqueBackdrop);
+  }
   const bg = parseColor(bgInput);
-  const blendedFg = alphaBlend(fgInput, { r: bg.r, g: bg.g, b: bg.b, a: 1 });
+  return bg.a >= 1
+    ? { r: bg.r, g: bg.g, b: bg.b, a: 1 }
+    : alphaBlend(bg, opaqueBackdrop);
+}
+
+function contrastRatio(fgInput, bgInput, backdropInput) {
+  const effectiveBg = flattenBackground(bgInput, backdropInput);
+  const blendedFg = alphaBlend(fgInput, effectiveBg);
   const l1 = relativeLuminance(blendedFg);
-  const l2 = relativeLuminance(bg);
+  const l2 = relativeLuminance(effectiveBg);
   const hi = Math.max(l1, l2);
   const lo = Math.min(l1, l2);
   return (hi + 0.05) / (lo + 0.05);
@@ -82,8 +96,9 @@ function evaluateContrast(fgInput, bgInput, options) {
   const fontSize = typeof opts.fontSize === "number" ? opts.fontSize : 14;
   const fontWeight = typeof opts.fontWeight === "number" ? opts.fontWeight : 400;
   const isUiComponent = Boolean(opts.isUiComponent);
+  const backdrop = opts.backdrop !== undefined ? opts.backdrop : "#ffffff";
   const isLarge = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700);
-  const ratio = contrastRatio(fgInput, bgInput);
+  const ratio = contrastRatio(fgInput, bgInput, backdrop);
   const aaMin = isUiComponent ? 3.0 : isLarge ? 3.0 : 4.5;
   const aaaMin = isUiComponent ? 4.5 : isLarge ? 4.5 : 7.0;
   return {
@@ -131,10 +146,10 @@ function hslToRgb(hsl) {
   return { r: hue2rgb(h + 1 / 3), g: hue2rgb(h), b: hue2rgb(h - 1 / 3), a: 1 };
 }
 
-function suggestAccessibleHex(fgInput, bgInput, targetRatio) {
+function suggestAccessibleHex(fgInput, bgInput, targetRatio, backdropInput) {
   const target = typeof targetRatio === "number" ? targetRatio : 4.5;
-  const bg = parseColor(bgInput);
-  const fg = alphaBlend(fgInput, { r: bg.r, g: bg.g, b: bg.b, a: 1 });
+  const bg = flattenBackground(bgInput, backdropInput);
+  const fg = alphaBlend(fgInput, bg);
   if (contrastRatio(fg, bg) >= target) return rgbToHex(fg);
 
   const hsl = rgbToHsl(fg);
@@ -225,30 +240,45 @@ function checkTypography(node) {
 
 function auditFigmaTree(nodes, pageBg) {
   const list = Array.isArray(nodes) ? nodes : [];
+  const backdrop = pageBg || "#ffffff";
   const findings = [];
   let checksRun = 0;
   let checksPassed = 0;
 
   for (const node of list) {
-    const bg = node.background || pageBg || "#ffffff";
+    const nodeBackdrop = node.backdrop || backdrop;
+    const rawBg = Array.isArray(node.backgroundLayers)
+      ? node.backgroundLayers
+      : (node.background || nodeBackdrop);
+    const effectiveBg = flattenBackground(rawBg, nodeBackdrop);
+    const bgHex = rgbToHex(effectiveBg);
     if (node.type === "TEXT" && node.color) {
       checksRun++;
-      const ev = evaluateContrast(node.color, bg, { fontSize: node.fontSize, fontWeight: node.fontWeight });
+      const parsedFg = parseColor(node.color);
+      const nodeOpacity = typeof node.opacity === "number" ? clamp01(node.opacity) : 1;
+      const effectiveFgInput = { r: parsedFg.r, g: parsedFg.g, b: parsedFg.b, a: parsedFg.a * nodeOpacity };
+      const effectiveFg = alphaBlend(effectiveFgInput, effectiveBg);
+      const ev = evaluateContrast(effectiveFgInput, rawBg, {
+        fontSize: node.fontSize,
+        fontWeight: node.fontWeight,
+        backdrop: nodeBackdrop,
+      });
       if (ev.passAA) {
         checksPassed++;
       } else {
-        const fixHex = suggestAccessibleHex(node.color, bg, ev.aaMin);
+        const fixHex = suggestAccessibleHex(effectiveFgInput, rawBg, ev.aaMin, nodeBackdrop);
+        const curHex = rgbToHex(effectiveFg);
         findings.push({
           ruleId: ev.isLarge ? "WCAG-1.4.3-LARGE-CONTRAST" : "WCAG-1.4.3-TEXT-CONTRAST",
           sc: "1.4.3",
           severity: "error",
           nodeId: node.id || "unknown",
           nodeName: node.name || "Text",
-          message: `Contrast ${ev.ratio}:1 below AA ${ev.aaMin}:1 (${node.color} on ${bg}).`,
-          currentHex: rgbToHex(parseColor(node.color)),
-          backgroundHex: rgbToHex(parseColor(bg)),
+          message: `Contrast ${ev.ratio}:1 below AA ${ev.aaMin}:1 (${curHex} on ${bgHex}).`,
+          currentHex: curHex,
+          backgroundHex: bgHex,
           suggestedHex: fixHex,
-          handoffCss: `color: ${fixHex}; /* was ${rgbToHex(parseColor(node.color))}, ${ev.ratio}:1 -> >=${ev.aaMin}:1 */`,
+          handoffCss: `color: ${fixHex}; /* was ${curHex}, ${ev.ratio}:1 -> >=${ev.aaMin}:1 */`,
         });
       }
       const typo = checkTypography(node);
@@ -302,6 +332,7 @@ module.exports = {
   parseColor,
   rgbToHex,
   alphaBlend,
+  flattenBackground,
   relativeLuminance,
   contrastRatio,
   evaluateContrast,

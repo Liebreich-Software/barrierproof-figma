@@ -145,3 +145,110 @@ test("Cover WCAG math parity (#94a3b8 = 2.56:1, #62728a = 4.89:1) & exact ui.htm
   assert.equal((await verifyUiJwt(sign(okHdr, { ...okClaims, nbf: now + 900 }), crypto.webcrypto.subtle, spkiB64, now)).reason, "not_yet_valid");
   assert.equal((await verifyUiJwt(sign(okHdr, { ...okClaims, exp: now - 1 }), crypto.webcrypto.subtle, spkiB64, now)).reason, "expired_or_missing_exp");
 });
+
+test("S04 Regressions #13-#14: translucent alpha compositing, code.js opacity, UI/Node WCAG & license plan parity", async () => {
+  const vm = require("node:vm");
+  const { flattenBackground } = require("../src/wcagEngine");
+
+  // #13 Translucent bg composited over backdrop before luminance & contrast ratio
+  const rOverWhite = contrastRatio("#ffffff", { r: 0, g: 0, b: 0, a: 0.5 });
+  assert.ok(rOverWhite > 3.9 && rOverWhite < 4.05, `expected ~3.98:1, got ${rOverWhite}`);
+  const evFail = evaluateContrast("#ffffff", { r: 0, g: 0, b: 0, a: 0.5 }, { fontSize: 14 });
+  assert.equal(evFail.passAA, false);
+  assert.equal(evFail.ratio, 3.98);
+  assert.equal(contrastRatio("#ffffff", { r: 0, g: 0, b: 0, a: 0.5 }, "#000000"), 21);
+  assert.equal(evaluateContrast("#ffffff", { r: 0, g: 0, b: 0, a: 0.5 }, { fontSize: 14, backdrop: "#000000" }).passAA, true);
+  assert.equal(evaluateContrast("#ffffff", "#00000080", { fontSize: 14 }).passAA, false);
+  assert.deepEqual(
+    { r: Number(flattenBackground("#00000080", "#ffffff").r.toFixed(2)) },
+    { r: 0.5 }
+  );
+  // suggestAccessibleHex must satisfy AA against the composited backdrop
+  const fixOnTrans = suggestAccessibleHex("#ffffff", { r: 0, g: 0, b: 0, a: 0.5 }, 4.5, "#ffffff");
+  assert.ok(contrastRatio(fixOnTrans, { r: 0, g: 0, b: 0, a: 0.5 }, "#ffffff") >= 4.5);
+
+  // auditFigmaTree threads backdrop and node opacity accurately
+  const treeRes = auditFigmaTree([
+    { id: "t1", name: "TransBg", type: "TEXT", color: "#ffffff", background: { r: 0, g: 0, b: 0, a: 0.5 }, fontSize: 14 },
+    { id: "t2", name: "LowNodeOpacity", type: "TEXT", color: "#000000", background: "#ffffff", opacity: 0.5, fontSize: 14 },
+  ], "#ffffff");
+  assert.equal(treeRes.errorCount, 2);
+  assert.equal(treeRes.findings[0].backgroundHex, "#808080");
+  assert.equal(treeRes.findings[1].currentHex, "#808080");
+
+  // code.js respects translucent ancestor fills and node/ancestor opacity
+  const codeSrc = fs.readFileSync(path.resolve(__dirname, "../code.js"), "utf8");
+  let posted = null;
+  const semiFrame = {
+    type: "FRAME",
+    visible: true,
+    opacity: 0.5,
+    fills: [{ type: "SOLID", visible: true, color: { r: 0, g: 0, b: 0 }, opacity: 1 }],
+    parent: { type: "PAGE" },
+    children: [],
+  };
+  const whiteText = {
+    id: "txt1",
+    name: "Label",
+    type: "TEXT",
+    visible: true,
+    opacity: 1,
+    fontSize: 14,
+    fontWeight: 400,
+    width: 100,
+    height: 20,
+    fills: [{ type: "SOLID", visible: true, color: { r: 1, g: 1, b: 1 }, opacity: 1 }],
+    parent: semiFrame,
+  };
+  semiFrame.children = [whiteText];
+  const ctx = {
+    __html__: "",
+    figma: {
+      showUI() {},
+      currentPage: { name: "P1", selection: [], children: [semiFrame], backgrounds: [{ type: "SOLID", visible: true, color: { r: 1, g: 1, b: 1 }, opacity: 1 }] },
+      ui: { onmessage: null, postMessage(m) { posted = m; } },
+      getNodeByIdAsync: async () => null,
+      notify() {},
+      viewport: { scrollAndZoomIntoView() {} },
+    },
+  };
+  vm.runInNewContext(codeSrc, ctx);
+  assert.ok(posted && posted.nodes.length === 1);
+  assert.equal(posted.nodes[0].background, "#808080");
+  assert.equal(evaluateContrast(posted.nodes[0].color, posted.nodes[0].background, { backdrop: posted.pageBg }).passAA, false);
+
+  // #14 Node <-> UI parity for ALL license plans (studio, agency, enterprise + rejected tiers)
+  const uiHtml = fs.readFileSync(path.resolve(__dirname, "../ui.html"), "utf8");
+  const m = uiHtml.match(/(async function verifyUiJwt\([\s\S]*?\n  \})/);
+  assert.ok(m, "verifyUiJwt not found in ui.html");
+  const verifyUiJwt = new Function("return (" + m[1] + ")")();
+  const kp = crypto.generateKeyPairSync("ed25519");
+  const spkiB64 = kp.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  const pubPem = kp.publicKey.export({ type: "spki", format: "pem" });
+  const now = Math.floor(Date.now() / 1000);
+  const sign = (hdr, pay) => {
+    const h = Buffer.from(JSON.stringify(hdr)).toString("base64url");
+    const p = Buffer.from(JSON.stringify(pay)).toString("base64url");
+    const s = crypto.sign(null, Buffer.from(`${h}.${p}`), kp.privateKey).toString("base64url");
+    return `${h}.${p}.${s}`;
+  };
+  for (const plan of ["studio", "agency", "enterprise", "free", "godmode", ""]) {
+    const tok = sign({ alg: "EdDSA", typ: "JWT", kid: KEY_ID }, { iss: DEFAULT_ISSUER, aud: DEFAULT_AUDIENCE, plan, iat: now - 5, exp: now + 3600 });
+    const uiRes = await verifyUiJwt(tok, crypto.webcrypto.subtle, spkiB64, now);
+    const nodeRes = verifyLicenseToken(tok, { publicKeyPem: pubPem, nowMs: now * 1000 });
+    assert.equal(uiRes.valid, nodeRes.valid, `parity mismatch for plan=${plan}`);
+    assert.equal(uiRes.tier || "free", nodeRes.tier, `tier mismatch for plan=${plan}`);
+    if (["studio", "agency", "enterprise"].includes(plan)) {
+      assert.equal(uiRes.valid, true);
+      assert.equal(uiRes.tier, plan);
+    } else {
+      assert.equal(uiRes.valid, false);
+    }
+  }
+  // Verify ui.html translucent-bg contrast formula matches Node wcagEngine.js
+  const uiMath = uiHtml.match(/const c01 =[\s\S]*?const ratio = [\s\S]*?\};/);
+  assert.ok(uiMath, "ui.html contrast math not found");
+  const uiRatio = new Function(`${uiMath[0]} return ratio;`)();
+  assert.equal(Number(uiRatio("#ffffff", { r: 0, g: 0, b: 0, a: 0.5 }, "#ffffff").toFixed(4)), Number(contrastRatio("#ffffff", { r: 0, g: 0, b: 0, a: 0.5 }, "#ffffff").toFixed(4)));
+  assert.equal(Number(uiRatio("#ffffff", { r: 0, g: 0, b: 0, a: 0.5 }, "#000000").toFixed(4)), 21);
+});

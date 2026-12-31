@@ -60,7 +60,7 @@ function toSarif(docName, audit) {
     $schema: "https://json.schemastore.org/sarif-2.1.0.json",
     version: "2.1.0",
     runs: [{
-      tool: { driver: { name: "BarrierProof for Figma", version: "1.0.0", informationUri: "https://liebreichsoftware.com/pricing/" } },
+      tool: { driver: { name: "BarrierProof for Figma", version: "1.0.1", informationUri: "https://liebreichsoftware.com/pricing/" } },
       results: (audit.findings || []).map((f) => ({
         ruleId: f.ruleId,
         level: f.severity === "error" ? "error" : "warning",
